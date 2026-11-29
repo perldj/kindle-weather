@@ -3,7 +3,10 @@ __pycache__/
 site/
 *.png
 !kindle/**/*.png
+!docs/*.png
 .DS_Store
 # Fetched by kindle/install.sh from the kindle-dash release
 kindle/weather-dash/bin/
 kindle/weather-dash/logs/
+# Written by aws/deploy.py: the Lambda URL with its secret key
+kindle/weather-dash/config.local.sh

@@ -17,6 +17,9 @@ Configuration (environment variables, all optional):
 from __future__ import annotations
 
 import argparse
+import base64
+import hmac
+import io
 import json
 import math
 import os
@@ -75,7 +78,7 @@ def load_config() -> Config:
 # --------------------------------------------------------------------------- data
 
 
-def fetch_forecast(cfg: Config) -> dict:
+def fetch_forecast(cfg: Config, attempts: int = 4, timeout: float = 30) -> dict:
     params = {
         "latitude": cfg.latitude,
         "longitude": cfg.longitude,
@@ -93,15 +96,16 @@ def fetch_forecast(cfg: Config) -> dict:
         params.update(wind_speed_unit="kmh")
     url = API_URL + "?" + urllib.parse.urlencode(params)
     last_error: Exception | None = None
-    for attempt in range(4):
+    for attempt in range(attempts):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "kindle-weather-dashboard/1.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.load(resp)
         except Exception as exc:  # network hiccup: back off and retry
             last_error = exc
-            time.sleep(5 * (attempt + 1))
-    raise SystemExit(f"Open-Meteo request failed after retries: {last_error}")
+            if attempt + 1 < attempts:
+                time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"Open-Meteo request failed after {attempts} attempts: {last_error}")
 
 
 def describe(code: int, is_day: bool = True) -> tuple[str, str]:
@@ -512,6 +516,33 @@ def render(data: dict, cfg: Config, now: datetime | None = None) -> Image.Image:
     if cfg.rotate == 180:
         out = out.rotate(180)
     return out
+
+
+def lambda_handler(event, context):
+    """AWS Lambda function URL entry point: render the dashboard on request.
+
+    If the ACCESS_KEY environment variable is set, requests must carry
+    ?key=<ACCESS_KEY>, so a stranger who finds the URL can't run it up.
+    """
+    expected = os.environ.get("ACCESS_KEY", "")
+    given = ((event or {}).get("queryStringParameters") or {}).get("key", "")
+    if expected and not hmac.compare_digest(given.encode(), expected.encode()):
+        return {"statusCode": 403, "headers": {"Content-Type": "text/plain"}, "body": "Forbidden"}
+    cfg = load_config()
+    try:
+        # Fail fast: the Kindle retries by itself and must not time out waiting.
+        data = fetch_forecast(cfg, attempts=2, timeout=8)
+    except RuntimeError as exc:
+        print(exc)
+        return {"statusCode": 502, "headers": {"Content-Type": "text/plain"}, "body": "Forecast unavailable"}
+    buf = io.BytesIO()
+    render(data, cfg).save(buf, "PNG", optimize=True)
+    return {
+        "statusCode": 200,
+        "headers": {"Content-Type": "image/png", "Cache-Control": "no-store"},
+        "body": base64.b64encode(buf.getvalue()).decode(),
+        "isBase64Encoded": True,
+    }
 
 
 def icon_sheet() -> Image.Image:

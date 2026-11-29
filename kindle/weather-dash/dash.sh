@@ -28,6 +28,8 @@ RETRY_MINUTES=5
 WIFI_TIMEOUT=60
 # shellcheck source=config.sh
 [ -f "$DIR/config.sh" ] && . "$DIR/config.sh"
+# Written by aws/deploy.py: the Lambda address with its secret key (not in git).
+[ -f "$DIR/config.local.sh" ] && . "$DIR/config.local.sh"
 
 mkdir -p "$DIR/logs"
 
@@ -134,25 +136,30 @@ valid_png() {
   [ -f "$1" ] && [ "$(wc -c <"$1")" -gt 2000 ] && [ "$(head -c 4 "$1" | tail -c 3)" = "PNG" ]
 }
 
+# Hide the secret key when URLs or error messages go into the log.
+redact() { sed 's/key=[^&" )]*/key=REDACTED/g'; }
+
 fetch_image() {
   for url in $IMAGE_URLS; do
+    shown=$(echo "$url" | redact)
     for attempt in 1 2 3; do
       rm -f "$PNG.part"
       if [ -n "$XH" ]; then
-        "$XH" -q -I -d -F --timeout 30 -o "$PNG.part" get "$url" >>"$LOG" 2>&1
+        "$XH" -q -I -d -F --timeout 30 -o "$PNG.part" get "$url" 2>"$PNG.err"
       else
-        curl -fsSL --max-time 60 -o "$PNG.part" "$url" >>"$LOG" 2>&1
+        curl -fsSL --max-time 60 -o "$PNG.part" "$url" 2>"$PNG.err"
       fi
+      redact <"$PNG.err" >>"$LOG"
       if valid_png "$PNG.part"; then
         mv -f "$PNG.part" "$PNG"
-        log "Downloaded $(wc -c <"$PNG") bytes from $url"
+        log "Downloaded $(wc -c <"$PNG") bytes from $shown"
         return 0
       fi
-      log "Download attempt $attempt from $url failed"
+      log "Download attempt $attempt from $shown failed"
       sleep 5
     done
   done
-  rm -f "$PNG.part"
+  rm -f "$PNG.part" "$PNG.err"
   return 1
 }
 

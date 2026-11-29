@@ -2,67 +2,64 @@
 
 Turns a jailbroken Kindle Voyage into an always-on e-ink weather display.
 
-![Example dashboard](https://perldj.github.io/kindle-weather/weather.png)
+![Example dashboard](docs/example.png)
 
 ## How it works
 
 ```
-GitHub Actions (every 30 min)          Kindle (every 30 min)
-render.py: Open-Meteo forecast   --->  weather-dash/dash.sh: wake, Wi-Fi on,
-  -> 1072x1448 grayscale PNG           download PNG, full e-ink redraw,
-  -> gh-pages branch (GitHub Pages)    Wi-Fi off, deep sleep until next time
+Kindle (every 30 min)                        AWS Lambda (on request)
+weather-dash/dash.sh: wake, Wi-Fi on,  --->  render.py: fetch the Open-Meteo forecast,
+GET <function URL>?key=<secret>        <---  draw a 1072x1448 grayscale PNG, return it
+full e-ink redraw, Wi-Fi off, deep sleep
 ```
 
-- **Server side** ([render.py](render.py), [render.yml](.github/workflows/render.yml)): fetches the forecast from [Open-Meteo](https://open-meteo.com) (free, no API key) and draws the dashboard at the Voyage's exact resolution in its 16 gray levels. The workflow publishes it to <https://perldj.github.io/kindle-weather/weather.png>. Nothing has to run at home.
-- **Kindle side** ([kindle/](kindle/)): a shell loop that takes over the screen, fetches the image on a cron schedule, draws it with FBInk, and suspends to RAM between refreshes, using the clock chip's alarm to wake up.
+- **Renderer** ([render.py](render.py)): fetches the forecast from [Open-Meteo](https://open-meteo.com) (free, no API key) and draws the dashboard at the Voyage's exact resolution in its 16 gray levels. It runs as an AWS Lambda function behind a public function URL. Each request draws a fresh image, so there's no schedule to miss. Requests without the secret key get HTTP 403.
+- **Kindle** ([kindle/](kindle/)): a shell loop that takes over the screen, downloads the image on a cron schedule, draws it with FBInk, and suspends to RAM between refreshes. The clock chip's alarm wakes it up. If a download fails, the last image stays on screen, a note appears in the bottom-left corner, and it retries in 5 minutes.
 
 ## Setup
 
-1. **Jailbreak the Kindle** (firmware 5.13.6 → [WinterBreak2](https://kindlemodding.org/jailbreaking/WinterBreak2/)). Copy the `winterbreak2` folder to the Kindle, eject, connect to Wi-Fi, open the Experimental Browser, go to the WinterBreak2 page, and tap *Jailbreak*. The Kindle restarts when it's done.
-2. **Install the dashboard files** with the Kindle plugged in: `kindle/install.sh`. Then eject the Kindle.
-3. On the Kindle, open **Weather Dashboard - Test** in the library. It checks Wi-Fi, the download, and the tools.
-4. Open **Weather Dashboard**. The Kindle interface goes away and the weather appears.
+1. **Jailbreak the Kindle** (firmware 5.13.6 → [WinterBreak2](https://kindlemodding.org/jailbreaking/WinterBreak2/)). Copy the `winterbreak2` folder to the Kindle, eject it, connect to Wi-Fi, open the Experimental Browser, go to the WinterBreak2 page, and tap *Jailbreak*.
+2. **Deploy the renderer to AWS.** You need an AWS CLI profile allowed to do what [aws/deployer-policy.json](aws/deployer-policy.json) lists. To create one, add an IAM user with that policy as an inline policy, create a CLI access key for it, and run `aws configure --profile kindle-weather`. Then:
+   ```sh
+   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt boto3
+   AWS_PROFILE=kindle-weather .venv/bin/python aws/deploy.py
+   ```
+   It saves the function URL and its key to `kindle/weather-dash/config.local.sh`, which isn't committed.
+3. **Install on the Kindle** with it plugged in: `kindle/install.sh`. Then eject it.
+4. On the Kindle, open **Weather Dashboard - Test** in the library. It checks Wi-Fi, the download, and the tools.
+5. Open **Weather Dashboard**.
 
 **To get the normal Kindle back**, hold the power button for about 30 seconds until it restarts. The dashboard doesn't start again by itself.
 
 ## Configuration
 
-**Location and units** are GitHub Actions variables (*Settings → Secrets and variables → Actions → Variables*). All are optional:
+**Location and units** are settings on the Lambda function. Set any of these when you run `aws/deploy.py`, for example `PLACE_NAME=Glenelg LATITUDE=-34.98 LONGITUDE=138.51 AWS_PROFILE=kindle-weather .venv/bin/python aws/deploy.py`. Settings you don't pass keep their current values.
 
-| Variable | Default | Notes |
+| Setting | Default | Notes |
 |---|---|---|
 | `LATITUDE`, `LONGITUDE` | Adelaide CBD | decimal degrees |
 | `PLACE_NAME` | `Adelaide` | shown in the header |
-| `TIMEZONE` | `Australia/Adelaide` | IANA name |
+| `TIMEZONE` | `Australia/Adelaide` | IANA name. If you change it, change `TIMEZONE` in the Kindle's `config.sh` too. |
 | `UNITS` | `metric` | or `imperial` |
 | `CLOCK` | `12h` | or `24h` |
 | `ROTATE` | `0` | `180` if the Kindle hangs upside down |
 
-After changing a variable, run the workflow (*Actions → Render weather image → Run workflow*) or wait up to 30 minutes.
-
 **Refresh schedule and power** are set in `weather-dash/config.sh` on the Kindle: `REFRESH_SCHEDULE`, `POWER_MODE` (`sleep` or `awake`), and others. Edit it over USB, then restart the dashboard.
 
-## Reliable scheduling
+## AWS details
 
-GitHub's own `schedule` trigger is best effort: when GitHub is busy, runs are delayed or dropped, and a dropped run sends no notification. Two optional add-ons make it dependable:
+- `aws/deploy.py` creates the `kindle-weather` function (Python 3.14, arm64, 1 GB, 30 s timeout, at most 2 running at once) in `ap-southeast-2`, its function URL, the `kindle-weather-lambda` role (logging only), and a log group kept for 14 days. Re-running it updates the code and keeps the secret key.
+- Cost: about 1,500 requests a month, inside Lambda's free allowance and pennies without it. A [zero-spend budget](https://docs.aws.amazon.com/cost-management/latest/userguide/budget-templates.html) emails you if that ever changes.
+- Logs: `AWS_PROFILE=kindle-weather aws logs tail /aws/lambda/kindle-weather --region ap-southeast-2`
+- Remove everything: `AWS_PROFILE=kindle-weather .venv/bin/python aws/deploy.py --destroy`
 
-1. **External trigger.** The `workflow_dispatch` API isn't affected by schedule delays, so let a free external scheduler such as [cron-job.org](https://cron-job.org) start the workflow.
-   - Create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with access to only this repository and the repository permission **Actions: Read and write**.
-   - Add a cron job at minutes 7 and 37 of every hour that sends:
-     ```
-     POST https://api.github.com/repos/perldj/kindle-weather/actions/workflows/render.yml/dispatches
-     Authorization: Bearer <token>
-     Accept: application/vnd.github+json
-     X-GitHub-Api-Version: 2022-11-28
+## GitHub Actions (older setup)
 
-     {"ref":"main"}
-     ```
-     A successful call returns HTTP 204, and a new run appears under *Actions*.
-2. **Missed-run alert.** Create a check at a ping monitor such as [Healthchecks.io](https://healthchecks.io) (period 30 minutes, grace 1 hour). Save its ping URL as the repository secret `HEALTHCHECK_URL` (*Settings → Secrets and variables → Actions → Secrets*, or `gh secret set HEALTHCHECK_URL`). Each successful run pings it, and the monitor emails you when the pings stop.
+[render.yml](.github/workflows/render.yml) renders the same image on a schedule and publishes it to GitHub Pages. GitHub's `schedule` trigger is best effort, so runs are often delayed or dropped. You only need this workflow if you aren't using the Lambda function. It can be turned off with `gh workflow disable render.yml`. To keep using it, start it from an external scheduler through the `workflow_dispatch` API, and set the `HEALTHCHECK_URL` secret to a ping monitor (such as [Healthchecks.io](https://healthchecks.io)) so you hear about missed runs.
 
 ## Troubleshooting
 
-- Logs are in `weather-dash/logs/` on the Kindle (`dash.log` and `test.log`).
+- Logs are in `weather-dash/logs/` on the Kindle (`dash.log` and `test.log`). The secret key is blanked out in them.
 - If the bottom-left corner says *No Wi-Fi* or *Update failed*, check Wi-Fi. The Voyage only uses 2.4 GHz networks. The dashboard retries every 5 minutes.
 - If the Kindle stops waking up on its own, set `POWER_MODE="awake"` in `config.sh` and keep it on a charger.
 

@@ -9,6 +9,7 @@ DIR=/mnt/us/weather-dash
 OUT="$DIR/logs/test.log"
 mkdir -p "$DIR/logs"
 [ -f "$DIR/config.sh" ] && . "$DIR/config.sh"
+[ -f "$DIR/config.local.sh" ] && . "$DIR/config.local.sh"
 problems=0
 say() { echo "$*"; echo "$*" >>"$OUT"; }
 bad() { say "PROBLEM: $*"; problems=$((problems + 1)); }
@@ -41,12 +42,14 @@ if "$BIN/xh" --version >/dev/null 2>&1; then
   got=""
   for url in $IMAGE_URLS; do
     rm -f /tmp/wd-test.png
-    if "$BIN/xh" -q -I -d -F --timeout 30 -o /tmp/wd-test.png get "$url" >>"$OUT" 2>&1 && [ -s /tmp/wd-test.png ]; then
+    if "$BIN/xh" -q -I -d -F --timeout 30 -o /tmp/wd-test.png get "$url" 2>/tmp/wd-test.err && [ -s /tmp/wd-test.png ]; then
       say "Weather image: OK ($(wc -c </tmp/wd-test.png) bytes)"
       got=1
       break
     fi
-    say "Weather image: failed from $url"
+    # Don't show or log the secret key.
+    sed 's/key=[^&" )]*/key=REDACTED/g' /tmp/wd-test.err >>"$OUT"
+    say "Weather image: failed from $(echo "$url" | sed 's/key=[^&]*/key=REDACTED/')"
   done
   [ -n "$got" ] || bad "could not download the weather image"
 else

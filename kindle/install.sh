@@ -40,6 +40,10 @@ if [ -f "$DEST/config.sh" ] && ! cmp -s "$HERE/weather-dash/config.sh" "$DEST/co
 else
   cp "$HERE/weather-dash/config.sh" "$DEST/"
 fi
+# The Lambda address with its secret key, written by aws/deploy.py (kept out of git).
+if [ -f "$HERE/weather-dash/config.local.sh" ]; then
+  cp "$HERE/weather-dash/config.local.sh" "$DEST/"
+fi
 cp "$HERE/documents/Weather Dashboard.sh" "$HERE/documents/Weather Dashboard - Test.sh" "$KINDLE/documents/"
 
 for f in "$DEST" "$KINDLE/documents/Weather Dashboard.sh" "$KINDLE/documents/Weather Dashboard - Test.sh"; do
