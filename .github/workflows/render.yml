@@ -2,8 +2,9 @@ name: Render weather image
 
 on:
   schedule:
-    # Every 30 minutes. GitHub often starts scheduled runs a few minutes late,
-    # so the Kindle refreshes about 15 minutes after these times.
+    # Every 30 minutes, best effort: GitHub delays or skips scheduled runs when
+    # busy. That's fine, because each run also pre-renders the next 24 hours
+    # (slots/), so the Kindle shows the right time even if runs are hours apart.
     - cron: "7,37 * * * *"
   workflow_dispatch:
   push:
@@ -45,7 +46,7 @@ jobs:
           UNITS: ${{ vars.UNITS }}
           CLOCK: ${{ vars.CLOCK }}
           ROTATE: ${{ vars.ROTATE }}
-        run: python render.py --out site/weather.png
+        run: python render.py --out site/weather.png --slots 48
 
       # Replace the gh-pages branch with a single commit holding the new image.
       # GitHub Pages serves it, and the push counts as repository activity,

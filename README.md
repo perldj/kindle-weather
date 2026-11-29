@@ -7,13 +7,16 @@ Turns a jailbroken Kindle Voyage into an always-on e-ink weather display.
 ## How it works
 
 ```
-GitHub Actions (every 30 min)          Kindle (every 30 min)
-render.py: Open-Meteo forecast   --->  weather-dash/dash.sh: wake, Wi-Fi on,
-  -> 1072x1448 grayscale PNG           download PNG, full e-ink redraw,
-  -> gh-pages branch (GitHub Pages)    Wi-Fi off, deep sleep until next time
+GitHub Actions (~every 30 min)              Kindle (every 30 min)
+render.py: Open-Meteo forecast       --->   weather-dash/dash.sh: wake, Wi-Fi on,
+  -> weather.png (latest)                   download this half hour's image,
+  -> slots/: one image per half hour        full e-ink redraw, Wi-Fi off,
+     for the next 24 hours                  deep sleep until next time
+  -> gh-pages branch (GitHub Pages)
 ```
 
-- **Server side** ([render.py](render.py), [render.yml](.github/workflows/render.yml)): fetches the forecast from [Open-Meteo](https://open-meteo.com) (free, no API key) and draws the dashboard at the Voyage's exact resolution in its 16 gray levels. The workflow publishes it to <https://perldj.github.io/kindle-weather/weather.png>. Nothing has to run at home.
+- **Server side** ([render.py](render.py), [render.yml](.github/workflows/render.yml)): fetches the forecast from [Open-Meteo](https://open-meteo.com) (free, no API key) and draws the dashboard at the Voyage's exact resolution in its 16 gray levels. Nothing has to run at home.
+- **Why the slots:** GitHub delays or skips scheduled runs when it's busy, sometimes for hours. So each run also pre-renders one image per half hour for the next 24 hours (`slots/YYYYMMDD-HHMM.png`, named by the slot's start in UTC), and the Kindle downloads the one for the current half hour. The screen stays right even when runs are far apart, and the footer's *Updated* time shows how old the forecast is. If there's no image for the current half hour, the Kindle uses <https://perldj.github.io/kindle-weather/weather.png>.
 - **Kindle side** ([kindle/](kindle/)): a shell loop that takes over the screen, fetches the image on a cron schedule, draws it with FBInk, and suspends to RAM between refreshes, using the clock chip's alarm to wake up.
 
 ## Setup
@@ -45,7 +48,8 @@ After changing a variable, run the workflow (*Actions → Render weather image �
 ## Troubleshooting
 
 - Logs are in `weather-dash/logs/` on the Kindle (`dash.log` and `test.log`).
-- If the bottom-left corner says *Offline*, check Wi-Fi. The Voyage only uses 2.4 GHz networks. The dashboard retries every 5 minutes.
+- If the bottom-left corner says *No Wi-Fi - retrying* or *Download failed*, check Wi-Fi. The Voyage only uses 2.4 GHz networks. The dashboard retries every 5 minutes.
+- If the footer's *Updated* time is many hours old, GitHub hasn't run the workflow in that time. Start a run by hand under *Actions → Render weather image → Run workflow*.
 - If the Kindle stops waking up on its own, set `POWER_MODE="awake"` in `config.sh` and keep it on a charger.
 
 ## Local development
