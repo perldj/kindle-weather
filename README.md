@@ -42,10 +42,28 @@ After changing a variable, run the workflow (*Actions → Render weather image �
 
 **Refresh schedule and power** are set in `weather-dash/config.sh` on the Kindle: `REFRESH_SCHEDULE`, `POWER_MODE` (`sleep` or `awake`), and others. Edit it over USB, then restart the dashboard.
 
+## Reliable scheduling
+
+GitHub's own `schedule` trigger is best effort: when GitHub is busy, runs are delayed or dropped, and a dropped run sends no notification. Two optional add-ons make it dependable:
+
+1. **External trigger.** The `workflow_dispatch` API isn't affected by schedule delays, so let a free external scheduler such as [cron-job.org](https://cron-job.org) start the workflow.
+   - Create a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with access to only this repository and the repository permission **Actions: Read and write**.
+   - Add a cron job at minutes 7 and 37 of every hour that sends:
+     ```
+     POST https://api.github.com/repos/perldj/kindle-weather/actions/workflows/render.yml/dispatches
+     Authorization: Bearer <token>
+     Accept: application/vnd.github+json
+     X-GitHub-Api-Version: 2022-11-28
+
+     {"ref":"main"}
+     ```
+     A successful call returns HTTP 204, and a new run appears under *Actions*.
+2. **Missed-run alert.** Create a check at a ping monitor such as [Healthchecks.io](https://healthchecks.io) (period 30 minutes, grace 1 hour). Save its ping URL as the repository secret `HEALTHCHECK_URL` (*Settings → Secrets and variables → Actions → Secrets*, or `gh secret set HEALTHCHECK_URL`). Each successful run pings it, and the monitor emails you when the pings stop.
+
 ## Troubleshooting
 
 - Logs are in `weather-dash/logs/` on the Kindle (`dash.log` and `test.log`).
-- If the bottom-left corner says *Offline*, check Wi-Fi. The Voyage only uses 2.4 GHz networks. The dashboard retries every 5 minutes.
+- If the bottom-left corner says *No Wi-Fi* or *Update failed*, check Wi-Fi. The Voyage only uses 2.4 GHz networks. The dashboard retries every 5 minutes.
 - If the Kindle stops waking up on its own, set `POWER_MODE="awake"` in `config.sh` and keep it on a charger.
 
 ## Local development

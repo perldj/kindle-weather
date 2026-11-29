@@ -2,9 +2,12 @@ name: Render weather image
 
 on:
   schedule:
-    # Every 30 minutes. GitHub often starts scheduled runs a few minutes late,
-    # so the Kindle refreshes about 15 minutes after these times.
+    # Every 30 minutes, avoiding the busy :00 and :30. Best effort only: GitHub
+    # delays or drops scheduled runs under load. The Kindle refreshes about
+    # 15 minutes after these times.
     - cron: "7,37 * * * *"
+  # Also the reliable trigger: an external scheduler calls the workflow_dispatch
+  # API at the same times (see "Reliable scheduling" in the README).
   workflow_dispatch:
   push:
     branches: [main]
@@ -62,3 +65,14 @@ jobs:
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
               commit -q -m "Weather image $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -q -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+
+      # Optional missed-run alert. If the HEALTHCHECK_URL secret is set, ping it
+      # after each successful run; a monitor such as Healthchecks.io emails you
+      # when the pings stop. (A skipped scheduled run sends no notification.)
+      - name: Ping missed-run monitor
+        env:
+          HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
+        run: |
+          if [ -n "$HEALTHCHECK_URL" ]; then
+            curl -fsS -m 10 --retry 3 -o /dev/null "$HEALTHCHECK_URL"
+          fi
