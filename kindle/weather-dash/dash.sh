@@ -134,51 +134,25 @@ valid_png() {
   [ -f "$1" ] && [ "$(wc -c <"$1")" -gt 2000 ] && [ "$(head -c 4 "$1" | tail -c 3)" = "PNG" ]
 }
 
-# The server pre-renders an image for every half hour of the next 24 hours,
-# named by the slot's start in UTC: slots/YYYYMMDD-HHMM.png (HHMM = ..00 or ..30).
-slot_name() {
-  t=$(date -u +%Y%m%d-%H%M)
-  hour=${t%??}
-  minute=${t#"$hour"}
-  if [ "$minute" -ge 30 ]; then echo "${hour}30"; else echo "${hour}00"; fi
-}
-
-# Download $1 into $PNG, trying up to $2 times. Returns 0 on a valid PNG.
-fetch_url() {
-  attempt=1
-  while :; do
-    rm -f "$PNG.part"
-    if [ -n "$XH" ]; then
-      "$XH" -q -I -d -F --timeout 30 -o "$PNG.part" get "$1" >>"$LOG" 2>&1
-    else
-      curl -fsSL --max-time 60 -o "$PNG.part" "$1" >>"$LOG" 2>&1
-    fi
-    rc=$?
-    if valid_png "$PNG.part"; then
-      mv -f "$PNG.part" "$PNG"
-      log "Downloaded $(($(wc -c <"$PNG"))) bytes from $1"
-      return 0
-    fi
-    log "Download attempt $attempt from $1 failed (exit $rc)"
-    # xh exits 4 and curl -f exits 22 on HTTP 4xx (e.g. not found): retrying won't help.
-    if [ "$rc" = 4 ] || [ "$rc" = 22 ] || [ "$attempt" -ge "$2" ]; then
-      rm -f "$PNG.part"
-      return 1
-    fi
-    attempt=$((attempt + 1))
-    sleep 5
-  done
-}
-
 fetch_image() {
-  slot=$(slot_name)
   for url in $IMAGE_URLS; do
-    case "$url" in
-      */weather.png) fetch_url "${url%weather.png}slots/$slot.png" 1 && return 0 ;;
-    esac
-    # No image for this half hour (the server hasn't run for a day): use the latest one.
-    fetch_url "$url" 3 && return 0
+    for attempt in 1 2 3; do
+      rm -f "$PNG.part"
+      if [ -n "$XH" ]; then
+        "$XH" -q -I -d -F --timeout 30 -o "$PNG.part" get "$url" >>"$LOG" 2>&1
+      else
+        curl -fsSL --max-time 60 -o "$PNG.part" "$url" >>"$LOG" 2>&1
+      fi
+      if valid_png "$PNG.part"; then
+        mv -f "$PNG.part" "$PNG"
+        log "Downloaded $(wc -c <"$PNG") bytes from $url"
+        return 0
+      fi
+      log "Download attempt $attempt from $url failed"
+      sleep 5
+    done
   done
+  rm -f "$PNG.part"
   return 1
 }
 
@@ -249,22 +223,26 @@ refresh() {
   problem=""
   wifi_on
   if ! wait_for_wifi; then
-    problem="No Wi-Fi - retrying"
+    problem="No Wi-Fi"
   elif ! fetch_image; then
-    problem="Download failed"
+    problem="Update failed"
   else
     show_image "$PNG"
     log "Screen updated"
     ok=0
   fi
-  # Keep status lines to 21 characters or fewer, or they run into the image's footer text.
-  status="$problem"
+  status=""
+  [ -n "$problem" ] && status="$problem - retrying soon"
   level=$(battery_level)
   if [ -n "$level" ]; then
     log "Battery ${level}%"
     charging=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)
-    if [ -z "$status" ] && [ "$level" -le "$LOW_BATTERY_PERCENT" ] && [ "$charging" != 1 ]; then
-      status="Low battery ${level}%"
+    if [ "$level" -le "$LOW_BATTERY_PERCENT" ] && [ "$charging" != 1 ]; then
+      if [ -n "$problem" ]; then
+        status="$problem - battery ${level}%"
+      else
+        status="Low battery ${level}%"
+      fi
     fi
   fi
   [ -n "$status" ] && show_status "$status"

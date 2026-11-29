@@ -38,31 +38,17 @@ if ! "$BIN/xh" --version >/dev/null 2>&1; then
 fi
 if "$BIN/xh" --version >/dev/null 2>&1; then
   say "Downloader: OK"
-  # Same choice as dash.sh: this half hour's image (UTC-named slot), else the latest.
-  t=$(date -u +%Y%m%d-%H%M)
-  hour=${t%??}
-  minute=${t#"$hour"}
-  if [ "$minute" -ge 30 ]; then slot="${hour}30"; else slot="${hour}00"; fi
   got=""
   for url in $IMAGE_URLS; do
-    case "$url" in
-      */weather.png) tries="${url%weather.png}slots/$slot.png $url" ;;
-      *) tries="$url" ;;
-    esac
-    for u in $tries; do
-      rm -f /tmp/wd-test.png
-      if "$BIN/xh" -q -I -d -F --timeout 30 -o /tmp/wd-test.png get "$u" >>"$OUT" 2>&1 && [ -s /tmp/wd-test.png ]; then
-        got="$u"
-        break 2
-      fi
-      echo "failed: $u" >>"$OUT"
-    done
+    rm -f /tmp/wd-test.png
+    if "$BIN/xh" -q -I -d -F --timeout 30 -o /tmp/wd-test.png get "$url" >>"$OUT" 2>&1 && [ -s /tmp/wd-test.png ]; then
+      say "Weather image: OK ($(wc -c </tmp/wd-test.png) bytes)"
+      got=1
+      break
+    fi
+    say "Weather image: failed from $url"
   done
-  case "$got" in
-    */slots/*) say "Weather image: OK (this half hour)" ;;
-    "") bad "could not download the weather image" ;;
-    *) say "Weather image: OK (latest only, none for this half hour)" ;;
-  esac
+  [ -n "$got" ] || bad "could not download the weather image"
 else
   bad "the downloader (bin/xh) can't run"
 fi

@@ -17,7 +17,6 @@ Configuration (environment variables, all optional):
 from __future__ import annotations
 
 import argparse
-import bisect
 import json
 import math
 import os
@@ -25,7 +24,7 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -84,8 +83,7 @@ def fetch_forecast(cfg: Config) -> dict:
         "forecast_days": 7,
         "current": "temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,"
         "is_day,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
-        "hourly": "temperature_2m,precipitation_probability,weather_code,is_day,apparent_temperature,"
-        "relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
+        "hourly": "temperature_2m,precipitation_probability,weather_code,is_day",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
         "precipitation_sum,sunrise,sunset,uv_index_max",
     }
@@ -104,34 +102,6 @@ def fetch_forecast(cfg: Config) -> dict:
             last_error = exc
             time.sleep(5 * (attempt + 1))
     raise SystemExit(f"Open-Meteo request failed after retries: {last_error}")
-
-
-def conditions_at(hourly: dict, when: datetime) -> dict:
-    """Estimate conditions at `when` from the hourly forecast, in the same shape
-    as Open-Meteo's "current" block. Used to pre-render future time slots."""
-    times = [datetime.fromisoformat(t) for t in hourly["time"]]
-    local = when.replace(tzinfo=None)
-    i = max(0, min(len(times) - 2, bisect.bisect_right(times, local) - 1))
-    frac = min(1.0, max(0.0, (local - times[i]).total_seconds() / 3600))
-    nearest = i if frac < 0.5 else i + 1
-
-    def lerp(key):
-        a, b = hourly[key][i], hourly[key][i + 1]
-        if a is None or b is None:
-            return a if b is None else b
-        return a + (b - a) * frac
-
-    return {
-        "temperature_2m": lerp("temperature_2m"),
-        "apparent_temperature": lerp("apparent_temperature"),
-        "relative_humidity_2m": lerp("relative_humidity_2m"),
-        "dew_point_2m": lerp("dew_point_2m"),
-        "wind_speed_10m": lerp("wind_speed_10m"),
-        "wind_gusts_10m": lerp("wind_gusts_10m"),
-        "wind_direction_10m": hourly["wind_direction_10m"][nearest],  # don't average angles
-        "weather_code": hourly["weather_code"][nearest],
-        "is_day": hourly["is_day"][nearest],
-    }
 
 
 def describe(code: int, is_day: bool = True) -> tuple[str, str]:
@@ -393,31 +363,19 @@ def parse_local(s: str, tz: ZoneInfo) -> datetime:
     return datetime.fromisoformat(s).replace(tzinfo=tz)
 
 
-def render(data: dict, cfg: Config, now: datetime | None = None,
-           current: dict | None = None, issued: datetime | None = None) -> Image.Image:
-    """Draw the dashboard as it should look at `now`.
-
-    `current` replaces the observed conditions (used for future time slots), and
-    `issued` is when the forecast was fetched; the footer shows it.
-    """
+def render(data: dict, cfg: Config, now: datetime | None = None) -> Image.Image:
     tz = ZoneInfo(cfg.timezone)
     now = now or datetime.now(tz)
-    issued = issued or now
-    cur = current or data["current"]
-    hourly, daily = data["hourly"], data["daily"]
+    cur, hourly, daily = data["current"], data["hourly"], data["daily"]
     speed_unit = "mph" if cfg.units == "imperial" else "km/h"
     rain_unit = "in" if cfg.units == "imperial" else "mm"
 
     c = Canvas(WIDTH, HEIGHT)
 
-    # Which day in the daily forecast is "today" (later than 0 for slots after midnight).
-    today = now.date().isoformat()
-    day0 = daily["time"].index(today) if today in daily["time"] else 0
-
     # After today's sunset the "today" numbers are history: show tomorrow's instead.
-    sunset_today = parse_local(daily["sunset"][day0], tz)
-    focus = day0 + 1 if now >= sunset_today else day0
-    focus_label = "tomorrow" if focus > day0 else "today"
+    sunset_today = parse_local(daily["sunset"][0], tz)
+    focus = 1 if now >= sunset_today else 0
+    focus_label = "tomorrow" if focus else "today"
 
     # ---- header: place + date on the left, sun times on the right
     sunrise = parse_local(daily["sunrise"][focus], tz)
@@ -438,7 +396,7 @@ def render(data: dict, cfg: Config, now: datetime | None = None,
     c.text(tx, 514, f"Feels like {deg(cur['apparent_temperature'])}", 36, fill=DARK)
     hi, lo = daily["temperature_2m_max"][focus], daily["temperature_2m_min"][focus]
     hilo = f"High {deg(hi)}   Low {deg(lo)}"
-    if focus > day0:
+    if focus:
         hilo = "Tomorrow: " + hilo
     c.text(tx, 558, hilo, c.fit_size(hilo, WIDTH - M - tx, 36), fill=DARK)
 
@@ -522,7 +480,7 @@ def render(data: dict, cfg: Config, now: datetime | None = None,
     # ---- next days
     rows_top = labels_y + 30
     c.rect(M, rows_top, WIDTH - M, rows_top + 2, PALE)
-    days = list(range(day0 + 1, min(day0 + 6, len(daily["time"]))))
+    days = list(range(1, min(6, len(daily["time"]))))
     row_h = 54
     lows = [daily["temperature_2m_min"][i] for i in days]
     highs = [daily["temperature_2m_max"][i] for i in days]
@@ -547,36 +505,13 @@ def render(data: dict, cfg: Config, now: datetime | None = None,
         b = bar_x0 + (daily["temperature_2m_max"][i] - w_min) / w_span * (bar_x1 - bar_x0)
         c.rect(a, cy - 6, max(b, a + 12), cy + 6, DARK, radius=6)
 
-    # ---- footer (left side intentionally blank: the Kindle shows its status line there)
-    stamp = fmt_time(issued, cfg.clock)
-    if issued.date() != now.date():
-        stamp = issued.strftime("%a ") + stamp
-    c.text(WIDTH - M, HEIGHT - 18, f"Updated {stamp}  ·  Open-Meteo", 24, fill=DARK, anchor="rs")
+    # ---- footer (left side intentionally blank: the Kindle draws its battery warning there)
+    c.text(WIDTH - M, HEIGHT - 18, f"Updated {fmt_time(now, cfg.clock)}  ·  Open-Meteo", 24, fill=DARK, anchor="rs")
 
     out = c.finish()
     if cfg.rotate == 180:
         out = out.rotate(180)
     return out
-
-
-def render_slots(data: dict, cfg: Config, issued: datetime, count: int, folder: Path) -> None:
-    """Pre-render the dashboard for the next `count` half-hour slots.
-
-    GitHub's scheduler often skips runs, so the Kindle doesn't depend on a fresh
-    render every half hour: it downloads slots/<YYYYMMDD-HHMM>.png for the current
-    half hour (named by the slot's start in UTC), drawn from the latest forecast.
-    Each image shows the weather as forecast for 15 minutes into its slot.
-    """
-    tz = ZoneInfo(cfg.timezone)
-    folder.mkdir(parents=True, exist_ok=True)
-    start = issued.astimezone(timezone.utc).replace(second=0, microsecond=0)
-    start = start.replace(minute=0 if start.minute < 30 else 30)
-    for k in range(count):
-        slot = start + timedelta(minutes=30 * k)
-        when = (slot + timedelta(minutes=15)).astimezone(tz)
-        current = data["current"] if k == 0 else conditions_at(data["hourly"], when)
-        render(data, cfg, when, current=current, issued=issued).save(folder / f"{slot:%Y%m%d-%H%M}.png", optimize=True)
-    print(f"wrote {count} half-hour slot images to {folder}/")
 
 
 def icon_sheet() -> Image.Image:
@@ -597,8 +532,6 @@ def main() -> None:
     ap.add_argument("--save-data", help="also save the fetched JSON here (for debugging)")
     ap.add_argument("--now", help="pretend the time is this local ISO time, e.g. 2026-11-30T09:00")
     ap.add_argument("--icons", action="store_true", help="render an icon sheet instead (for development)")
-    ap.add_argument("--slots", type=int, default=0, metavar="N",
-                    help="also pre-render the next N half-hour slots into slots/ beside --out")
     args = ap.parse_args()
 
     out = Path(args.out)
@@ -615,14 +548,11 @@ def main() -> None:
         data = fetch_forecast(cfg)
         if args.save_data:
             Path(args.save_data).write_text(json.dumps(data))
-    tz = ZoneInfo(cfg.timezone)
-    now = datetime.fromisoformat(args.now).replace(tzinfo=tz) if args.now else datetime.now(tz)
+    now = datetime.fromisoformat(args.now).replace(tzinfo=ZoneInfo(cfg.timezone)) if args.now else None
     img = render(data, cfg, now)
     assert img.size == (WIDTH, HEIGHT) and img.mode == "L"
     img.save(out, optimize=True)
     print(f"wrote {out} ({out.stat().st_size} bytes) for {cfg.place}")
-    if args.slots:
-        render_slots(data, cfg, now, args.slots, out.parent / "slots")
 
 
 if __name__ == "__main__":
