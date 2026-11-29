@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+site/
+*.png
+!kindle/**/*.png
+.DS_Store
+# Fetched by kindle/install.sh from the kindle-dash release
+kindle/weather-dash/bin/
+kindle/weather-dash/logs/

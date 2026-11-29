@@ -1,0 +1,64 @@
+name: Render weather image
+
+on:
+  schedule:
+    # Every 30 minutes. GitHub often starts scheduled runs a few minutes late,
+    # so the Kindle refreshes about 15 minutes after these times.
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - render.py
+      - fonts/**
+      - requirements.txt
+      - .github/workflows/render.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render-weather
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Render dashboard image
+        env:
+          # Set these under Settings > Secrets and variables > Actions > Variables.
+          LATITUDE: ${{ vars.LATITUDE }}
+          LONGITUDE: ${{ vars.LONGITUDE }}
+          PLACE_NAME: ${{ vars.PLACE_NAME }}
+          TIMEZONE: ${{ vars.TIMEZONE }}
+          UNITS: ${{ vars.UNITS }}
+          CLOCK: ${{ vars.CLOCK }}
+          ROTATE: ${{ vars.ROTATE }}
+        run: python render.py --out site/weather.png
+
+      # Replace the gh-pages branch with a single commit holding the new image.
+      # GitHub Pages serves it, and the push counts as repository activity,
+      # which stops GitHub from pausing this schedule after 60 quiet days.
+      - name: Publish to GitHub Pages
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          touch .nojekyll
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Weather image $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
